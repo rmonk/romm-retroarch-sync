@@ -1,0 +1,30 @@
+version: 2
+updates:
+  # Hashed pip-compile locks: requirements-bundle.txt (vendored into the
+  # AppImage), requirements.txt (runtime) and requirements-dev.txt. Dependabot
+  # edits the .in constraints where needed and recompiles the .txt with hashes.
+  # Each PR runs the safe-chain-protected AppImage build in build-appimage.yml.
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+    # Keep in step with safe-chain's 48h minimum package age (and the
+    # --uploaded-prior-to=P3D used when compiling locks by hand), so CI never
+    # blocks a version Dependabot proposed.
+    cooldown:
+      default-days: 3
+    groups:
+      python-minor-and-patch:
+        update-types: [minor, patch]
+    open-pull-requests-limit: 5
+
+  # Workflow actions are pinned by commit SHA; this keeps the pins current.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    groups:
+      github-actions:
+        patterns: ['*']

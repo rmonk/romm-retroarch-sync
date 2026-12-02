@@ -57,10 +57,10 @@ if ! command -v python3 &> /dev/null; then
 fi
 
 PYTHON_VERSION=$(python3 -c 'import sys; print(".".join(map(str, sys.version_info[:2])))')
-REQUIRED_VERSION="3.8"
+REQUIRED_VERSION="3.11"
 
-if ! python3 -c "import sys; exit(0 if sys.version_info >= (3, 8) else 1)"; then
-    print_error "Python 3.8+ required. Found: $PYTHON_VERSION"
+if ! python3 -c "import sys; exit(0 if sys.version_info >= (3, 11) else 1)"; then
+    print_error "Python 3.11+ required. Found: $PYTHON_VERSION"
     exit 1
 fi
 
@@ -128,7 +128,7 @@ elif command -v pacman &> /dev/null; then
 
 else
     print_warning "Unknown package manager. Please install the following manually:"
-    echo "  - Python 3.8+ development headers"
+    echo "  - Python 3.11+ development headers"
     echo "  - GTK4 and PyGObject"
     echo "  - Libadwaita"
     echo "  - AppIndicator3"
@@ -155,29 +155,25 @@ print_success "Virtual environment activated"
 # 4. Install Python dependencies
 print_status "Installing Python dependencies..."
 
-# Upgrade pip first
-pip install --upgrade pip
-
-# Install dependencies from requirements.txt
-if [ -f "requirements.txt" ]; then
-    pip install -r requirements.txt
-    print_success "Python dependencies installed from requirements.txt"
+# Inside the venv, venv/bin/pip comes before any safe-chain shims on PATH, so
+# route installs through safe-chain explicitly when it is available.
+if command -v safe-chain &> /dev/null; then
+    PIP=(safe-chain pip)
+    print_success "Installing through safe-chain (malware + package-age checks)"
 else
-    # Fallback to manual installation
-    print_warning "requirements.txt not found, installing dependencies manually"
-    pip install requests watchdog cryptography Pillow psutil
+    PIP=(pip)
+    print_warning "safe-chain not found: installs are hash-pinned but not malware-scanned"
+    print_warning "See https://github.com/AikidoSec/safe-chain"
 fi
+
+# Lock files pin exact versions with sha256 hashes; pip refuses anything else.
+"${PIP[@]}" install --require-hashes -r requirements.txt
+print_success "Python dependencies installed from requirements.txt"
 
 # 5. Install development dependencies
 print_status "Installing development dependencies..."
 
-pip install \
-    pytest \
-    pytest-cov \
-    flake8 \
-    black \
-    mypy \
-    pre-commit
+"${PIP[@]}" install --require-hashes -r requirements-dev.txt
 
 print_success "Development dependencies installed"
 
@@ -238,23 +234,12 @@ python3 -m py_compile src/romm_sync_app.py && print_success "Main application sy
 # 8. Install appimagetool for building
 print_status "Setting up AppImage build tools..."
 
-if [ ! -f "/usr/local/bin/appimagetool" ] && [ ! -f "/tmp/appimagetool" ]; then
-    print_status "Downloading appimagetool..."
-    wget -O /tmp/appimagetool https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
-    chmod +x /tmp/appimagetool
-    
-    # Ask if user wants to install system-wide
-    echo ""
-    read -p "Install appimagetool system-wide? [y/N]: " -n 1 -r
-    echo ""
-    if [[ $REPLY =~ ^[Yy]$ ]]; then
-        sudo mv /tmp/appimagetool /usr/local/bin/appimagetool
-        print_success "appimagetool installed system-wide"
-    else
-        print_success "appimagetool downloaded to /tmp/appimagetool"
-    fi
-else
+if command -v appimagetool &> /dev/null; then
     print_success "appimagetool already available"
+else
+    # build_appimage.sh downloads a pinned, checksum-verified appimagetool
+    # into a temporary directory when none is on PATH.
+    print_success "appimagetool will be fetched (pinned + verified) by build/build_appimage.sh"
 fi
 
 # 9. Test build process
