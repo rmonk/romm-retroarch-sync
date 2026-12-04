@@ -289,11 +289,24 @@ cat > "$APPDIR/AppRun" << 'EOF'
 #!/bin/bash
 HERE="$(dirname "$(readlink -f "${0}")")"
 
+# Fatal startup errors: print to stderr, and also show a dialog when there is
+# a graphical session, since launches from a menu or Steam have no terminal.
+fatal() {
+    echo "RomM - RetroArch Sync: $1" >&2
+    if [ -n "${DISPLAY}${WAYLAND_DISPLAY}" ]; then
+        if command -v zenity >/dev/null 2>&1; then
+            zenity --error --title="RomM - RetroArch Sync" --width=400 --text="$1" 2>/dev/null
+        elif command -v kdialog >/dev/null 2>&1; then
+            kdialog --title "RomM - RetroArch Sync" --error "$1" 2>/dev/null
+        fi
+    fi
+    exit 1
+}
+
 # Pick the dependency tree built for the host interpreter's CPython version.
 PYTAG="$(/usr/bin/python3 -c 'import sys; print("cp%d%d" % sys.version_info[:2])' 2>/dev/null)"
 if [ -z "$PYTAG" ]; then
-    echo "RomM - RetroArch Sync: /usr/bin/python3 not found or not working." >&2
-    exit 1
+    fatal "Python 3 was not found at /usr/bin/python3 (or it failed to start). Install Python 3.11 or newer from your distribution's packages."
 fi
 SITE="${HERE}/usr/lib/python3/${PYTAG}"
 if [ ! -d "$SITE" ]; then
@@ -301,8 +314,7 @@ if [ ! -d "$SITE" ]; then
     OLDEST="$(ls -d "${HERE}"/usr/lib/python3/cp3* | sort -V | head -1)"
     NEWEST="$(ls -d "${HERE}"/usr/lib/python3/cp3* | sort -V | tail -1)"
     if [ "$(printf '%s\n%s\n' "${PYTAG}" "$(basename "$OLDEST")" | sort -V | head -1)" = "${PYTAG}" ]; then
-        echo "RomM - RetroArch Sync needs Python ${SUPPORTED%% *} or newer; the system has $(/usr/bin/python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')." >&2
-        exit 1
+        fatal "This app needs Python ${SUPPORTED%% *} or newer, but the system Python is $(/usr/bin/python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])'). Update your distribution, or install a newer Python as /usr/bin/python3."
     fi
     # Newer than anything bundled: pure-Python and abi3 packages still work;
     # version-specific extensions (e.g. Pillow) may not load.
