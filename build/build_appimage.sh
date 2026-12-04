@@ -40,7 +40,7 @@ echo "✅ Source files verified"
 # Create AppDir structure
 echo "📁 Creating AppDir structure..."
 mkdir -p "$APPDIR/usr/bin"
-mkdir -p "$APPDIR/usr/lib/python3/dist-packages"
+mkdir -p "$APPDIR/usr/lib/python3"
 mkdir -p "$APPDIR/usr/share/applications"
 mkdir -p "$APPDIR/usr/share/icons/hicolor/256x256/apps"
 mkdir -p "$APPDIR/usr/share/metainfo"
@@ -158,11 +158,33 @@ cp "$SOURCE_ICON" "$APPDIR/usr/bin/romm_icon.png"
 
 # Vendored runtime deps: exact versions + sha256 hashes from the lock file,
 # wheels only (no sdist build scripts run at build time).
-python3 -m pip install --require-hashes --no-deps --only-binary=:all: \
-    --target="$APPDIR/usr/lib/python3/dist-packages" \
-    -r "$PROJECT_ROOT/requirements-bundle.txt"
+#
+# AppRun runs the *host's* /usr/bin/python3 (PyGObject/GTK come from the
+# system), so compiled wheels (Pillow, cffi, charset-normalizer, ...) must
+# match the host's CPython version, not the build machine's. Install the
+# bundle once per supported CPython into usr/lib/python3/cpXY/; AppRun picks
+# the matching one. Pure-Python files are identical across these trees and
+# mksquashfs deduplicates them, so the extra copies cost little.
+#
+# Keep the lower bound in step with romm-sync-engine's requires-python.
+# With --platform set, pip doesn't infer older manylinux tags, so list them;
+# the highest (2_28, needed by Pillow) sets the minimum host glibc.
+BUNDLE_PYTHON_VERSIONS="${BUNDLE_PYTHON_VERSIONS:-3.11 3.12 3.13 3.14 3.15}"
+for pyver in $BUNDLE_PYTHON_VERSIONS; do
+    cptag="cp${pyver/./}"
+    echo "📦 Bundling dependencies for CPython $pyver ($cptag)..."
+    python3 -m pip install --quiet --require-hashes --no-deps --only-binary=:all: \
+        --implementation cp --python-version "$pyver" --abi "$cptag" \
+        --platform manylinux_2_28_x86_64 --platform manylinux_2_17_x86_64 \
+        --platform manylinux2014_x86_64 \
+        --target="$APPDIR/usr/lib/python3/$cptag" \
+        -r "$PROJECT_ROOT/requirements-bundle.txt" \
+        || { echo "❌ No complete wheel set for CPython $pyver; see requirements-bundle.txt"; exit 1; }
+    rm -rf "$APPDIR/usr/lib/python3/$cptag/bin"
+done
+echo "$BUNDLE_PYTHON_VERSIONS" > "$APPDIR/usr/lib/python3/SUPPORTED_VERSIONS"
 
-echo "✅ Dependencies installed from requirements-bundle.txt"
+echo "✅ Dependencies installed from requirements-bundle.txt for CPython: $BUNDLE_PYTHON_VERSIONS"
 
 # Bundle GI typelibs for SteamOS compatibility (but NOT libadwaita libraries)
 echo "📦 Bundling GI typelibs for SteamOS..."
@@ -198,12 +220,6 @@ for libpath in /usr/lib /usr/lib64 /usr/lib/x86_64-linux-gnu; do
 done
 
 echo "✅ Dependencies bundled without PyGObject rebuild"
-
-# Alternative Method 2: Use ignore-conflicts flag (uncomment if Method 1 doesn't work)
-# pip3 install --target="$APPDIR/usr/lib/python3/dist-packages" \
-#     --force-reinstall \
-#     --no-warn-conflicts \
-#     requests watchdog
 
 # Create desktop file
 echo "🖥️ Creating desktop file..."
@@ -272,7 +288,28 @@ echo "⚙️ Creating AppRun script..."
 cat > "$APPDIR/AppRun" << 'EOF'
 #!/bin/bash
 HERE="$(dirname "$(readlink -f "${0}")")"
-export PYTHONPATH="${HERE}/usr/lib/python3/dist-packages:${PYTHONPATH}"
+
+# Pick the dependency tree built for the host interpreter's CPython version.
+PYTAG="$(/usr/bin/python3 -c 'import sys; print("cp%d%d" % sys.version_info[:2])' 2>/dev/null)"
+if [ -z "$PYTAG" ]; then
+    echo "RomM - RetroArch Sync: /usr/bin/python3 not found or not working." >&2
+    exit 1
+fi
+SITE="${HERE}/usr/lib/python3/${PYTAG}"
+if [ ! -d "$SITE" ]; then
+    SUPPORTED="$(cat "${HERE}/usr/lib/python3/SUPPORTED_VERSIONS" 2>/dev/null)"
+    OLDEST="$(ls -d "${HERE}"/usr/lib/python3/cp3* | sort -V | head -1)"
+    NEWEST="$(ls -d "${HERE}"/usr/lib/python3/cp3* | sort -V | tail -1)"
+    if [ "$(printf '%s\n%s\n' "${PYTAG}" "$(basename "$OLDEST")" | sort -V | head -1)" = "${PYTAG}" ]; then
+        echo "RomM - RetroArch Sync needs Python ${SUPPORTED%% *} or newer; the system has $(/usr/bin/python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')." >&2
+        exit 1
+    fi
+    # Newer than anything bundled: pure-Python and abi3 packages still work;
+    # version-specific extensions (e.g. Pillow) may not load.
+    echo "RomM - RetroArch Sync: no bundle for ${PYTAG} (bundled: ${SUPPORTED}); using $(basename "$NEWEST")." >&2
+    SITE="$NEWEST"
+fi
+export PYTHONPATH="${SITE}:${PYTHONPATH}"
 export PATH="${HERE}/usr/bin:${PATH}"
 export GI_TYPELIB_PATH="${HERE}/usr/lib/girepository-1.0:${GI_TYPELIB_PATH}"
 export LD_LIBRARY_PATH="${HERE}/usr/lib:${HERE}/usr/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH}"
