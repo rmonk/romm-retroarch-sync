@@ -18,12 +18,6 @@ SOURCE_ICON="$PROJECT_ROOT/assets/icons/romm_icon.png"
 BUILD_DIR="$SCRIPT_DIR"
 APPDIR="$BUILD_DIR/AppDir"
 
-# Save existing engine backup if present
-if [ -d "$APPDIR/usr/bin/romm_sync_engine" ]; then
-    rm -rf /tmp/romm_sync_engine_backup
-    cp -r "$APPDIR/usr/bin/romm_sync_engine" /tmp/romm_sync_engine_backup
-fi
-
 # Clean previous build
 if [ -d "$APPDIR" ]; then
     echo "🧹 Cleaning previous build..."
@@ -71,8 +65,8 @@ if [ -d "$ENGINE_SRC" ]; then
     # necessarily the commit this repo pins. Shipping that silently would put
     # unreviewed (or uncommitted) engine code into a release, so verify it
     # matches requirements.txt first. Set ALLOW_DIRTY_ENGINE=1 for dev builds.
-    ENGINE_PIN=$(grep -oE '@[0-9a-f]{7,40}#subdirectory=engine' \
-        "$PROJECT_ROOT/requirements.txt" | head -1 | sed 's/^@//; s/#.*//')
+    ENGINE_PIN=$(grep -oE '/archive/[0-9a-f]{40}\.tar\.gz#subdirectory=engine' \
+        "$PROJECT_ROOT/requirements.txt" | head -1 | sed 's|^/archive/||; s|\.tar\.gz.*||')
     ENGINE_REPO=$(cd "$ENGINE_SRC" && git rev-parse --show-toplevel 2>/dev/null || true)
 
     if [ -z "$ENGINE_REPO" ]; then
@@ -108,15 +102,18 @@ if [ -d "$ENGINE_SRC" ]; then
     echo "📦 Bundling engine from $ENGINE_SRC"
     cp -r "$ENGINE_SRC" "$APPDIR/usr/bin/"
     rm -rf "$APPDIR/usr/bin/romm_sync_engine/__pycache__"
-elif [ -d "/tmp/romm_sync_engine_backup" ]; then
-    echo "📦 Bundling engine from local backup..."
-    cp -r /tmp/romm_sync_engine_backup "$APPDIR/usr/bin/romm_sync_engine"
-    rm -rf "$APPDIR/usr/bin/romm_sync_engine/__pycache__"
 else
     echo "📦 No local engine checkout; installing pinned romm-sync-engine..."
-    pip install --quiet --target "$APPDIR/usr/bin" \
-        --no-deps -r <(grep '^romm-sync-engine' "$PROJECT_ROOT/requirements.txt") \
+    # Pull just the engine's stanza (its line plus --hash continuations) out of
+    # the hashed lock, so pip verifies the tarball against the pinned sha256.
+    ENGINE_REQ=$(awk '/^romm-sync-engine /{p=1} p{print} p && !/\\$/{exit}' \
+        "$PROJECT_ROOT/requirements.txt")
+    grep -q -- '--hash=sha256:' <<<"$ENGINE_REQ" \
+        || { echo "❌ romm-sync-engine pin in requirements.txt has no hash"; exit 1; }
+    python3 -m pip install --quiet --require-hashes --no-deps \
+        --target "$APPDIR/usr/bin" -r <(printf '%s\n' "$ENGINE_REQ") \
         || { echo "❌ Failed to bundle romm-sync-engine"; exit 1; }
+    rm -rf "$APPDIR/usr/bin/"romm_sync_engine-*.dist-info
 fi
 [ -d "$APPDIR/usr/bin/romm_sync_engine" ] || { echo "❌ romm_sync_engine missing from AppDir"; exit 1; }
 echo "✅ All Python modules bundled"
@@ -159,17 +156,13 @@ cp "$SOURCE_ICON" "$APPDIR/com.romm.retroarch.sync.png"
 cp "$SOURCE_ICON" "$APPDIR/.DirIcon"
 cp "$SOURCE_ICON" "$APPDIR/usr/bin/romm_icon.png"
 
-# Method 1: Use --no-deps to avoid dependency checking for conflicting packages
-pip3 install --target="$APPDIR/usr/lib/python3/dist-packages" \
-    --no-deps \
-    requests watchdog cryptography psutil Pillow
+# Vendored runtime deps: exact versions + sha256 hashes from the lock file,
+# wheels only (no sdist build scripts run at build time).
+python3 -m pip install --require-hashes --no-deps --only-binary=:all: \
+    --target="$APPDIR/usr/lib/python3/dist-packages" \
+    -r "$PROJECT_ROOT/requirements-bundle.txt"
 
-# Install any missing sub-dependencies manually
-pip3 install --target="$APPDIR/usr/lib/python3/dist-packages" \
-    --no-deps \
-    urllib3 charset-normalizer idna certifi cffi pycparser
-
-echo "✅ Dependencies installed with conflict avoidance"
+echo "✅ Dependencies installed from requirements-bundle.txt"
 
 # Bundle GI typelibs for SteamOS compatibility (but NOT libadwaita libraries)
 echo "📦 Bundling GI typelibs for SteamOS..."
@@ -290,19 +283,39 @@ EOF
 
 chmod +x "$APPDIR/AppRun"
 
-# Check for appimagetool
-if ! command -v appimagetool &> /dev/null; then
-    echo "❌ appimagetool not found. Installing..."
-    
-    # Download appimagetool if not found
-    APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
-    wget -O /tmp/appimagetool "$APPIMAGETOOL_URL"
-    chmod +x /tmp/appimagetool
-    
-    echo "✅ Downloaded appimagetool to /tmp/appimagetool"
-    APPIMAGETOOL_CMD="/tmp/appimagetool"
-else
+# AppImage tooling: pinned releases verified against their GitHub asset
+# digests. To bump either, update the version and take the new sha256 from the
+# release asset's digest (gh api repos/AppImage/<repo>/releases/tags/<tag>).
+APPIMAGETOOL_VERSION="1.9.1"
+APPIMAGETOOL_SHA256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+# The type2 runtime is embedded in every shipped AppImage. Without
+# --runtime-file, appimagetool downloads it unverified at build time.
+APPIMAGE_RUNTIME_VERSION="20251108"
+APPIMAGE_RUNTIME_SHA256="2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
+
+TOOLS_DIR=$(mktemp -d)
+trap 'rm -rf "$TOOLS_DIR"' EXIT
+
+fetch_verified() {  # url sha256 dest
+    curl -fsSL -o "$3" "$1" || { echo "❌ Failed to download $1"; exit 1; }
+    echo "$2  $3" | sha256sum -c - || { echo "❌ Checksum mismatch for $1"; exit 1; }
+}
+
+fetch_verified \
+    "https://github.com/AppImage/type2-runtime/releases/download/${APPIMAGE_RUNTIME_VERSION}/runtime-x86_64" \
+    "$APPIMAGE_RUNTIME_SHA256" "$TOOLS_DIR/runtime-x86_64"
+echo "✅ Downloaded and verified AppImage runtime $APPIMAGE_RUNTIME_VERSION"
+
+if command -v appimagetool &> /dev/null; then
     APPIMAGETOOL_CMD="appimagetool"
+else
+    echo "ℹ️ appimagetool not found. Downloading pinned release..."
+    fetch_verified \
+        "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage" \
+        "$APPIMAGETOOL_SHA256" "$TOOLS_DIR/appimagetool"
+    chmod +x "$TOOLS_DIR/appimagetool"
+    echo "✅ Downloaded and verified appimagetool $APPIMAGETOOL_VERSION"
+    APPIMAGETOOL_CMD="$TOOLS_DIR/appimagetool"
 fi
 
 # FIXED: Build AppImage with proper update information
@@ -324,6 +337,7 @@ rm -f "$APPIMAGE_NAME" 2>/dev/null || true
 
 # Build with update information (removed --appimage-version as it's not supported)
 "$APPIMAGETOOL_CMD" \
+    --runtime-file "$TOOLS_DIR/runtime-x86_64" \
     --updateinformation="$UPDATE_INFO" \
     --verbose \
     AppDir "$APPIMAGE_NAME"

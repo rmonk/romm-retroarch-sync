@@ -1,0 +1,147 @@
+name: Engine bump
+
+# Opens a PR when the pinned engine branch (rmonk/ludo @ romm-retroarch-sync)
+# moves. The fork branch is the human review point: upstream Ludo changes only
+# arrive here after they are merged/rebased onto that branch.
+
+on:
+  schedule:
+    - cron: '17 6 * * 1' # Mondays 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: engine-bump
+  cancel-in-progress: false
+
+env:
+  ENGINE_REPO: rmonk/ludo
+  ENGINE_BRANCH: romm-retroarch-sync
+  SAFE_CHAIN_VERSION: '1.5.30'
+  SAFE_CHAIN_INSTALLER_SHA256: 'c2e65ef2ae0d51cd120866297089dde88a148a0e8a4816a111c43bd60ab8293d'
+  SAFE_CHAIN_MINIMUM_PACKAGE_AGE_HOURS: '48'
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write       # push the bump branch
+      pull-requests: write  # open the PR
+      actions: write        # dispatch the build check (see last step)
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Compare pinned engine with fork branch
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          current=$(grep -oE 'ludo/archive/[0-9a-f]{40}' requirements.in | head -1 | cut -d/ -f3)
+          latest=$(git ls-remote "https://github.com/${ENGINE_REPO}.git" "refs/heads/${ENGINE_BRANCH}" | cut -f1)
+          [ -n "$current" ] || { echo "::error::no engine pin found in requirements.in"; exit 1; }
+          [ -n "$latest" ] || { echo "::error::could not resolve ${ENGINE_REPO}@${ENGINE_BRANCH}"; exit 1; }
+          echo "pinned: $current"
+          echo "branch: $latest"
+
+          branch="deps/engine-${latest:0:7}"
+          if [ "$current" = "$latest" ]; then
+            echo "Engine pin is up to date."
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          elif [ -n "$(gh pr list --head "$branch" --state open --json number --jq '.[].number')" ]; then
+            echo "A PR for $branch is already open."
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          fi
+          {
+            echo "current=$current"
+            echo "latest=$latest"
+            echo "branch=$branch"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up Python
+        if: steps.check.outputs.needed == 'true'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+
+      - name: Install safe-chain
+        if: steps.check.outputs.needed == 'true'
+        run: |
+          installer="$(mktemp -d)/install-safe-chain.sh"
+          curl -fsSL "https://github.com/AikidoSec/safe-chain/releases/download/${SAFE_CHAIN_VERSION}/install-safe-chain.sh" -o "$installer"
+          echo "${SAFE_CHAIN_INSTALLER_SHA256}  $installer" | sha256sum -c -
+          sh "$installer" --ci
+          rm -f "$installer"
+
+      - name: Install pip-tools from the hashed dev lock
+        if: steps.check.outputs.needed == 'true'
+        run: |
+          venv="$RUNNER_TEMP/tools"
+          python3 -m venv "$venv"
+          PATH="$venv/bin:$PATH" safe-chain pip install --require-hashes -r requirements-dev.txt
+          echo "$venv/bin" >> "$GITHUB_PATH"
+
+      - name: Re-pin engine and recompile requirements.txt
+        if: steps.check.outputs.needed == 'true'
+        env:
+          CURRENT: ${{ steps.check.outputs.current }}
+          LATEST: ${{ steps.check.outputs.latest }}
+        run: |
+          pkgs() { grep -oE '^[a-z0-9_.-]+(==| @)' requirements.txt | sed 's/[= @]*$//' | sort; }
+          pkgs > "$RUNNER_TEMP/before"
+          sed -i "s|ludo/archive/${CURRENT}\.tar\.gz|ludo/archive/${LATEST}.tar.gz|" requirements.in
+          # pip-compile resolves outside the safe-chain shims, so apply the
+          # same cooldown here; the build check then installs it via safe-chain.
+          PIP_CONFIG_FILE=/dev/null pip-compile -q --generate-hashes --strip-extras \
+            --allow-unsafe --no-emit-index-url \
+            --pip-args "--uploaded-prior-to=P3D" requirements.in
+          pkgs > "$RUNNER_TEMP/after"
+          comm -13 "$RUNNER_TEMP/before" "$RUNNER_TEMP/after" > "$RUNNER_TEMP/added"
+          comm -23 "$RUNNER_TEMP/before" "$RUNNER_TEMP/after" > "$RUNNER_TEMP/removed"
+          git diff --stat
+
+      - name: Open pull request
+        if: steps.check.outputs.needed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURRENT: ${{ steps.check.outputs.current }}
+          LATEST: ${{ steps.check.outputs.latest }}
+          BRANCH: ${{ steps.check.outputs.branch }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch -c "$BRANCH"
+          git add requirements.in requirements.txt
+          git commit -m "chore(deps): bump romm-sync-engine to ${LATEST:0:7}"
+          git push origin "$BRANCH"
+
+          {
+            echo "Bumps the pinned engine (\`${ENGINE_REPO}@${ENGINE_BRANCH}\`) from \`${CURRENT:0:7}\` to \`${LATEST:0:7}\`."
+            echo
+            echo "Engine changes: https://github.com/${ENGINE_REPO}/compare/${CURRENT}...${LATEST}"
+            echo
+            if [ -s "$RUNNER_TEMP/added" ]; then
+              echo "**New packages in requirements.txt:** $(paste -sd, "$RUNNER_TEMP/added" | sed 's/,/, /g')"
+              echo
+              echo "If any of these are runtime dependencies the AppImage needs, add them to \`requirements-bundle.in\` and recompile \`requirements-bundle.txt\`, or the AppImage will not ship them."
+              echo
+            fi
+            if [ -s "$RUNNER_TEMP/removed" ]; then
+              echo "**Packages no longer required:** $(paste -sd, "$RUNNER_TEMP/removed" | sed 's/,/, /g')"
+              echo
+            fi
+            echo "The AppImage build check (safe-chain protected, no release) is dispatched on this branch automatically."
+          } > "$RUNNER_TEMP/body.md"
+
+          gh pr create --base "${{ github.event.repository.default_branch }}" --head "$BRANCH" \
+            --title "chore(deps): bump romm-sync-engine to ${LATEST:0:7}" \
+            --body-file "$RUNNER_TEMP/body.md"
+
+          # PRs opened with GITHUB_TOKEN don't trigger pull_request workflows,
+          # but workflow_dispatch is allowed: run the build check explicitly.
+          gh workflow run build-appimage.yml --ref "$BRANCH" -f create_release=false

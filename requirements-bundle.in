@@ -1,0 +1,13 @@
+# Runtime packages vendored into the AppImage (usr/lib/python3/dist-packages).
+#
+# These are romm-sync-engine's dependencies, minus py7zr: the engine extracts
+# .7z with the system/static 7z binary and only falls back to py7zr, whose
+# several C extensions aren't worth bundling.
+#
+# Compile with Python 3.11 (CI's interpreter, and the engine's requires-python):
+#   pip-compile --generate-hashes --strip-extras --allow-unsafe requirements-bundle.in
+requests>=2.28.0
+watchdog>=3.0.0
+cryptography>=3.4.8
+Pillow>=10.0.0
+psutil>=5.9.0
