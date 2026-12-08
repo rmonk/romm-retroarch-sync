@@ -12,4 +12,4 @@
 # Compile with Python 3.11:
 #   pip-compile --generate-hashes --strip-extras --allow-unsafe requirements.in
 -c requirements-bundle.txt
-romm-sync-engine @ https://github.com/rmonk/ludo/archive/0a2c8c54c1e399fe23806d864af3d560a8e77259.tar.gz#subdirectory=engine
+romm-sync-engine @ https://github.com/rmonk/ludo/archive/e2f78ac363f33f8f3c400a8ac3d87b744da66794.tar.gz#subdirectory=engine

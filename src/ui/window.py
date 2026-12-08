@@ -2960,7 +2960,12 @@ class SyncWindow(Gtk.ApplicationWindow):
             rom_id = getattr(self, '_current_download_rom_id', None)
         if not rom_id:
             return
-        
+
+        # The engine also reports phases without byte counts (e.g. unpacking a
+        # Wii U archive sends {'extracting': pct}); the bar has nothing to show.
+        if 'progress' not in progress_info:
+            return
+
         # Only update tree view progress data
         current_time = time.time()
         last_update = self._last_progress_update.get(rom_id, 0)
@@ -3250,6 +3255,8 @@ class SyncWindow(Gtk.ApplicationWindow):
                 return
 
             final_games, total_count = romm_result
+            # The engine stops at the first failed page and returns what landed
+            incomplete = getattr(self.romm_client, 'last_fetch_incomplete', False)
 
             # Final processing and UI update
             final_process_start = time.time()
@@ -3257,6 +3264,16 @@ class SyncWindow(Gtk.ApplicationWindow):
             for rom in final_games:
                 processed_game = self.process_single_rom(rom, download_dir)
                 games.append(processed_game)
+
+            if incomplete:
+                # Games missing from a short fetch were not deleted: keep the known ones
+                fetched_ids = {g['rom_id'] for g in games if g.get('rom_id')}
+                fetched_paths = {g['local_path'] for g in games if g.get('local_path')}
+                games.extend(
+                    g for g in existing_local_games
+                    if g.get('rom_id') not in fetched_ids
+                    and g.get('local_path') not in fetched_paths
+                )
 
             games = self.library_section.sort_games_consistently(games)
 
@@ -3269,7 +3286,10 @@ class SyncWindow(Gtk.ApplicationWindow):
                 total_elapsed = time.time() - sync_start
 
                 # Show completion message first
-                completion_msg = f"✓ Full sync complete: {len(games):,} games in {total_elapsed:.2f}s"
+                if incomplete:
+                    completion_msg = f"⚠️ Sync incomplete: server stopped responding, showing {len(games):,} games"
+                else:
+                    completion_msg = f"✓ Full sync complete: {len(games):,} games in {total_elapsed:.2f}s"
                 self.update_connection_ui_with_message(completion_msg)
                 self.log_message(completion_msg)
 
@@ -3281,6 +3301,10 @@ class SyncWindow(Gtk.ApplicationWindow):
                 GLib.timeout_add(5000, show_connected)  # 3 second delay
 
             GLib.idle_add(final_update)
+
+            if incomplete:
+                # Don't cache a short library or advance the sync timestamp
+                return
 
             # Set timestamp for future incremental updates
             sync_time = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
@@ -3324,6 +3348,16 @@ class SyncWindow(Gtk.ApplicationWindow):
                 return
 
             new_roms, _ = new_roms_data
+            # The engine stops at the first failed page and returns what landed
+            incomplete = getattr(self.romm_client, 'last_fetch_incomplete', False)
+
+            if not new_roms and incomplete:
+                # A failed check, not "no changes": keep the timestamp so the next sync retries
+                msg = "⚠️ Could not check for updates, will retry on next sync"
+                self.log_message(msg)
+                GLib.idle_add(lambda: self.update_connection_ui_with_message(msg) or False)
+                GLib.timeout_add(3000, lambda: self.update_connection_ui("connected") or False)
+                return
 
             if not new_roms:
                 total_elapsed = time.time() - sync_start
@@ -3371,7 +3405,8 @@ class SyncWindow(Gtk.ApplicationWindow):
             updated_games = list(existing_games_map.values())
             updated_games = self.library_section.sort_games_consistently(updated_games)
 
-            now_str = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+            # After a partial fetch keep the old timestamp so the rest is fetched next time
+            now_str = updated_after if incomplete else datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
             self._last_full_fetch_time = now_str
 
             def update_ui():
@@ -3381,6 +3416,8 @@ class SyncWindow(Gtk.ApplicationWindow):
 
                 total_elapsed = time.time() - sync_start
                 msg = f"✓ Differential sync: {new_count} new, {updated_count} updated games ({total_elapsed:.2f}s)"
+                if incomplete:
+                    msg = f"⚠️ Partial sync: {new_count} new, {updated_count} updated games, will retry the rest"
                 self.log_message(msg)
                 self.update_connection_ui_with_message(msg)
 

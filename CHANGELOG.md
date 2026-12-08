@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased]
+
+### Updated
+- Sync engine moved to Ludo v1.0.0-beta.37, with this app's engine patches re-applied.
+
+### Fixed
+- A sync interrupted by a slow or failing server no longer replaces the library with a partial list or skips the missed updates on the next sync.
+
 ## [1.7.1] - 2026-09-21
 
 ### Fixed
