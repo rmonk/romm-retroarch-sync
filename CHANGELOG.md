@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [1.7.2] - 2026-12-08
 
 ### Updated
 - Sync engine moved to Ludo v1.0.0-beta.37, with this app's engine patches re-applied.
