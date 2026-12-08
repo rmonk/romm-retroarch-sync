@@ -271,7 +271,7 @@ cat > "$APPDIR/usr/share/metainfo/com.romm.retroarch.sync.appdata.xml" << EOF
   </categories>
   
   <releases>
-    <release version="${VERSION}" date="2026-09-21">
+    <release version="${VERSION}" date="2026-12-08">
       <description>
         <p>Version 1.7.2 updates the sync engine to Ludo v1.0.0-beta.37 and keeps the library intact when a sync is interrupted.</p>
       </description>
