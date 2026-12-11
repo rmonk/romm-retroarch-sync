@@ -3,6 +3,7 @@ import sys
 import time
 from pathlib import Path
 from gi.repository import GObject, Gio, GLib, Gtk
+from ui.titles import get_game_title, get_variant_title
 
 
 class GameItem(GObject.Object):
@@ -25,7 +26,7 @@ class GameItem(GObject.Object):
 
     @property
     def name(self):
-        return self.game_data.get('name', 'Unknown')
+        return get_game_title(self.game_data)
 
     @property
     def is_downloaded(self):
@@ -77,6 +78,9 @@ class GameItem(GObject.Object):
             main_full_fs_name = self.game_data.get('file_name') or self.game_data.get('name', 'Unknown')
             main_data = {
                 'name': self.game_data.get('name', 'Unknown'),
+                'title': get_variant_title(
+                    (self.game_data.get('romm_data') or {}).get('name'),
+                    self.game_data.get('name', 'Unknown')),
                 'full_fs_name': main_full_fs_name,
                 'rom_id': self.game_data.get('rom_id'),
                 'is_downloaded': _variant_is_downloaded(main_full_fs_name),
@@ -106,6 +110,7 @@ class GameItem(GObject.Object):
 
                 sibling_data = {
                     'name': variant_name,
+                    'title': get_variant_title(sibling.get('name'), variant_name),
                     'full_fs_name': full_fs_name,
                     'rom_id': sibling.get('id'),
                     'is_downloaded': _variant_is_downloaded(full_fs_name),
@@ -132,7 +137,7 @@ class GameItem(GObject.Object):
 
     @GObject.Property(type=str, default='Unknown')
     def name(self):
-        return self.game_data.get('name', 'Unknown')
+        return get_game_title(self.game_data)
 
     @GObject.Property(type=bool, default=False)
     def is_downloaded(self):
@@ -248,6 +253,8 @@ class DiscItem(GObject.Object):
 
     @GObject.Property(type=str, default='Unknown')
     def name(self):
+        if self.disc_data.get('title'):
+            return self.disc_data['title']
         full_name = self.disc_data.get('name', 'Unknown')
         # Remove file extension from disc name for cleaner display
         if full_name != 'Unknown':
