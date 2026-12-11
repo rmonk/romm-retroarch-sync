@@ -8,6 +8,7 @@ import datetime
 from pathlib import Path
 from gi.repository import Gtk, Gdk, GLib, Gio, GObject, Pango
 from ui.compat import Adw, HAS_ADW
+from ui.titles import get_game_title
 
 class HistoryDialog:
     """Save State & Battery Save File History Dialog Controller"""
@@ -1069,7 +1070,7 @@ class HistoryDialog:
     def _confirm_replace_server_save(self, server_entry):
         """Prompt confirmation before overwriting local save file with server version."""
         game = getattr(self, '_history_game', None)
-        game_name = (game or {}).get('name', 'selected game')
+        game_name = get_game_title(game, 'selected game')
 
         msg = f"Are you sure you want to replace your local save file for '{game_name}' with this server version?\n\nYour current local save will be backed up with a .backup extension."
 

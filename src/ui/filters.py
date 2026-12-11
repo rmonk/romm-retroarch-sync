@@ -1,4 +1,4 @@
-import time
+from ui.titles import title_sort_key
 
 class LibraryFilterSort:
     """Provides filtering and sorting utilities for the ROM library."""
@@ -20,7 +20,9 @@ class LibraryFilterSort:
             query = search_text.lower().strip()
             filtered = [
                 g for g in filtered
-                if query in g.get('name', '').lower() or query in g.get('platform', '').lower()
+                if query in title_sort_key(g)
+                or query in g.get('name', '').lower()
+                or query in g.get('platform', '').lower()
             ]
 
         # 3. Downloaded-only filter
@@ -43,18 +45,18 @@ class LibraryFilterSort:
                 return sorted(games, key=lambda g: (
                     g.get('platform', 'ZZZ_Unknown'),
                     not g.get('is_downloaded', False),
-                    g.get('name', '').lower()
+                    title_sort_key(g)
                 ))
             return sorted(games, key=lambda g: (
                 g.get('platform', 'ZZZ_Unknown'),
-                g.get('name', '').lower()
+                title_sort_key(g)
             ))
 
         # For large lists, pre-compute keys in a single pass
         keyed_games = []
         for g in games:
             platform = g.get('platform', 'ZZZ_Unknown')
-            name_lower = g.get('name', '').lower()
+            name_lower = title_sort_key(g)
             if sort_downloaded_first:
                 sort_key = (platform, not g.get('is_downloaded', False), name_lower)
             else:

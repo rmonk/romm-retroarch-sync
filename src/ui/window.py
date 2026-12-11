@@ -18,6 +18,7 @@ from gi.repository import Gtk, Gdk, GLib, Gio, GObject, Pango
 from ui.compat import Adw, HAS_ADW, detect_desktop_environment, get_de_custom_css
 from ui.models import GameItem, DiscItem, PlatformItem, LibraryTreeModel
 from ui.library import EnhancedLibrarySection
+from ui.titles import get_game_title, has_romm_title
 from romm_sync_engine.sync_core import (
     RomMClient, GameDataCache, AutoSyncManager,
     SettingsManager, RetroArchInterface, SteamShortcutManager,
@@ -1102,6 +1103,7 @@ class SyncWindow(Gtk.ApplicationWindow):
 
         # Extract only essential data from romm_data to save memory
         essential_romm_data = {
+            'name': rom.get('name'),  # RomM title, see ui.titles
             'fs_name': rom.get('fs_name'),
             'fs_name_no_ext': rom.get('fs_name_no_ext'),
             'fs_size_bytes': rom.get('fs_size_bytes', 0),
@@ -3128,7 +3130,15 @@ class SyncWindow(Gtk.ApplicationWindow):
                     len([g for g in self.available_games if isinstance(g, dict) and g.get('rom_id')]) > 0
                 )
 
+                # Libraries cached by older versions have no RomM titles, and a
+                # differential sync would only fill them in for changed games.
+                missing_titles = has_existing_catalog and any(
+                    not has_romm_title(g) for g in self.available_games
+                    if isinstance(g, dict) and g.get('rom_id')
+                )
+
                 use_incremental = (
+                    not missing_titles and
                     not force_full_refresh and
                     self._last_full_fetch_time is not None and
                     has_existing_catalog
@@ -3514,7 +3524,7 @@ class SyncWindow(Gtk.ApplicationWindow):
             if response == "delete":
                 self.delete_game_file(selected_game)
         
-        dialog = Adw.AlertDialog.new("Delete Game?", f"Are you sure you want to delete '{selected_game['name']}'? This will permanently remove the ROM file from your computer.")
+        dialog = Adw.AlertDialog.new("Delete Game?", f"Are you sure you want to delete '{get_game_title(selected_game)}'? This will permanently remove the ROM file from your computer.")
         dialog.add_response("cancel", "Cancel")
         dialog.add_response("delete", "Delete")
         dialog.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
@@ -3576,7 +3586,7 @@ class SyncWindow(Gtk.ApplicationWindow):
                 # Call download_game but pass semaphore to control the actual download thread
                 self.download_game_controlled(game, semaphore, is_bulk_operation=True)
             except Exception as e:
-                self.log_message(f"Download error for {game.get('name')}: {e}")
+                self.log_message(f"Download error for {get_game_title(game)}: {e}")
                 semaphore.release()  # Ensure release on error
         
         # Start all downloads (semaphore controls actual concurrency)
@@ -3690,7 +3700,7 @@ class SyncWindow(Gtk.ApplicationWindow):
                 self.download_game_controlled(game, semaphore, is_bulk_operation=True,
                                             on_complete=lambda g=game: on_game_complete(g))
             except Exception as e:
-                self.log_message(f"Download error for {game.get('name')}: {e}")
+                self.log_message(f"Download error for {get_game_title(game)}: {e}")
                 semaphore.release()  # Ensure release on error
 
         def on_game_complete(game):
@@ -3837,7 +3847,7 @@ class SyncWindow(Gtk.ApplicationWindow):
         def delete():
             try:
                 # Get game name early for logging
-                game_name = game.get('name', 'Unknown Game')
+                game_name = get_game_title(game, 'Unknown Game')
                 local_path = game.get('local_path')
 
                 if not local_path:
@@ -3933,7 +3943,7 @@ class SyncWindow(Gtk.ApplicationWindow):
                 
             except Exception as e:
                 # Make sure game_name is available here too
-                name = game.get('name', 'Unknown Game')
+                name = get_game_title(game, 'Unknown Game')
                 GLib.idle_add(lambda err=str(e), n=name: 
                             self.log_message(f"Error deleting {n}: {err}"))
         
@@ -4163,14 +4173,14 @@ class SyncWindow(Gtk.ApplicationWindow):
         if success:
             self.log_message(f"🚀 {message}")
             # Send notification to RetroArch if possible
-            self.retroarch.send_notification(f"Launching {game.get('name', 'Unknown')}")
+            self.retroarch.send_notification(f"Launching {get_game_title(game)}")
         else:
             self.log_message(f"❌ Launch failed: {message}")
             # Show user-friendly dialog for missing core
             if "No suitable core found" in message:
-                self._show_missing_core_dialog(game.get('name', 'Unknown'), platform_name)
+                self._show_missing_core_dialog(get_game_title(game), platform_name)
             elif "Core not found" in message:
-                self._show_missing_core_dialog(game.get('name', 'Unknown'), platform_name)
+                self._show_missing_core_dialog(get_game_title(game), platform_name)
 
     def launch_disc(self, game, disc):
         """Launch a specific disc from a multi-disc game using RetroArch"""
@@ -4232,15 +4242,15 @@ class SyncWindow(Gtk.ApplicationWindow):
         if success:
             self.log_message(f"🚀 {message}")
             # Send notification to RetroArch if possible
-            game_name = game.get('name', 'Unknown')
+            game_name = get_game_title(game)
             self.retroarch.send_notification(f"Launching {game_name} - {disc_filename}")
         else:
             self.log_message(f"❌ Launch failed: {message}")
             # Show user-friendly dialog for missing core
             if "No suitable core found" in message:
-                self._show_missing_core_dialog(f"{game.get('name', 'Unknown')} - {disc_filename}", platform_name)
+                self._show_missing_core_dialog(f"{get_game_title(game)} - {disc_filename}", platform_name)
             elif "Core not found" in message:
-                self._show_missing_core_dialog(f"{game.get('name', 'Unknown')} - {disc_filename}", platform_name)
+                self._show_missing_core_dialog(f"{get_game_title(game)} - {disc_filename}", platform_name)
 
     def _show_missing_core_dialog(self, game_name, platform_name):
         """Show a dialog informing the user that no RetroArch core is installed for the platform,
@@ -5053,7 +5063,7 @@ class SyncWindow(Gtk.ApplicationWindow):
                     if True:  # Changed from download_path.exists() to handle multi-disc folders
                         size_str = f"{file_size / (1024*1024*1024):.1f} GB" if file_size > 1024*1024*1024 else f"{file_size / (1024*1024):.1f} MB" if file_size > 1024*1024 else f"{file_size / 1024:.1f} KB"
                         
-                        GLib.idle_add(lambda n=rom_name, s=size_str:
+                        GLib.idle_add(lambda n=get_game_title(game), s=size_str:
                                     self.log_message(f"✓ Downloaded {n} ({s})"))
 
                         # Update game data
@@ -5210,7 +5220,7 @@ class SyncWindow(Gtk.ApplicationWindow):
                             GLib.idle_add(clear_only_checkboxes)
                         
                         if file_size >= 1024:
-                            GLib.idle_add(lambda n=rom_name: self.log_message(f"✓ {n} ready to play"))
+                            GLib.idle_add(lambda n=get_game_title(game): self.log_message(f"✓ {n} ready to play"))
                 
                 else:
                     # Check if this was a cancellation
@@ -5248,7 +5258,7 @@ class SyncWindow(Gtk.ApplicationWindow):
                         if is_bulk_operation and hasattr(self, '_bulk_download_remaining'):
                             self._bulk_download_remaining -= 1
 
-                        GLib.idle_add(lambda n=rom_name:
+                        GLib.idle_add(lambda n=get_game_title(game):
                                     self.log_message(f"⊗ Cancelled download: {n}"))
                     else:
                         # Mark download failed
@@ -5268,7 +5278,7 @@ class SyncWindow(Gtk.ApplicationWindow):
                             GLib.idle_add(lambda: self.library_section.update_action_buttons()
                                         if hasattr(self, 'library_section') else None)
 
-                        GLib.idle_add(lambda n=rom_name, m=message:
+                        GLib.idle_add(lambda n=get_game_title(game), m=message:
                                     self.log_message(f"✗ Failed to download {n}: {m}"))
                 
                 # Clean up progress and throttling data
@@ -5345,7 +5355,7 @@ class SyncWindow(Gtk.ApplicationWindow):
                         self._last_progress_update.pop(rid, None)
                     threading.Thread(target=_exc_cleanup, daemon=True).start()
 
-                GLib.idle_add(lambda err=str(e), n=game['name']:
+                GLib.idle_add(lambda err=str(e), n=get_game_title(game):
                             self.log_message(f"Download error for {n}: {err}"))
         
         threading.Thread(target=download, daemon=True).start()
@@ -5469,7 +5479,7 @@ class SyncWindow(Gtk.ApplicationWindow):
                     if True:  # Changed from download_path.exists() to handle multi-disc folders
                         size_str = f"{file_size / (1024*1024*1024):.1f} GB" if file_size > 1024*1024*1024 else f"{file_size / (1024*1024):.1f} MB" if file_size > 1024*1024 else f"{file_size / 1024:.1f} KB"
                         
-                        GLib.idle_add(lambda n=rom_name, s=size_str:
+                        GLib.idle_add(lambda n=get_game_title(game), s=size_str:
                                     self.log_message(f"✓ Downloaded {n} ({s})"))
 
                         # Update game data
@@ -5629,7 +5639,7 @@ class SyncWindow(Gtk.ApplicationWindow):
                             GLib.idle_add(clear_only_checkboxes)
                         
                         if file_size >= 1024:
-                            GLib.idle_add(lambda n=rom_name: self.log_message(f"✓ {n} ready to play"))
+                            GLib.idle_add(lambda n=get_game_title(game): self.log_message(f"✓ {n} ready to play"))
                 
                 else:
                     # Check if this was a cancellation
@@ -5667,7 +5677,7 @@ class SyncWindow(Gtk.ApplicationWindow):
                         if is_bulk_operation and hasattr(self, '_bulk_download_remaining'):
                             self._bulk_download_remaining -= 1
 
-                        GLib.idle_add(lambda n=rom_name:
+                        GLib.idle_add(lambda n=get_game_title(game):
                                     self.log_message(f"⊗ Cancelled download: {n}"))
                     else:
                         # Mark download failed
@@ -5687,7 +5697,7 @@ class SyncWindow(Gtk.ApplicationWindow):
                             GLib.idle_add(lambda: self.library_section.update_action_buttons()
                                         if hasattr(self, 'library_section') else None)
 
-                        GLib.idle_add(lambda n=rom_name, m=message:
+                        GLib.idle_add(lambda n=get_game_title(game), m=message:
                                     self.log_message(f"✗ Failed to download {n}: {m}"))
                 
                 # Clean up progress and throttling data
@@ -5751,7 +5761,7 @@ class SyncWindow(Gtk.ApplicationWindow):
                     GLib.idle_add(lambda: self.library_section.update_game_progress(rom_id, self.download_progress[rom_id])
                                 if hasattr(self, 'library_section') else None)
                 
-                GLib.idle_add(lambda err=str(e), n=game['name']:
+                GLib.idle_add(lambda err=str(e), n=get_game_title(game):
                             self.log_message(f"Download error for {n}: {err}"))
             finally:
                 # Call on_complete callback if provided (even on failure to track completion)

@@ -15,6 +15,7 @@ from gi.repository import Gtk, Gdk, GLib, Gio, GObject, Pango
 from ui.compat import Adw, HAS_ADW
 from ui.models import GameItem, DiscItem, PlatformItem, LibraryTreeModel
 from ui.filters import LibraryFilterSort
+from ui.titles import get_game_title, title_sort_key
 from romm_sync_engine.sync_core import cache_dir, RomMClient, PerformanceTimer
 
 class EnhancedLibrarySection:
@@ -850,7 +851,7 @@ class EnhancedLibrarySection:
                         continue
 
                     # Log with stable collection reference
-                    game_name = processed_game.get('name')
+                    game_name = get_game_title(processed_game)
                     current_rom_id = rom.get('id')
                     processed_game['collection'] = current_collection
 
@@ -896,9 +897,9 @@ class EnhancedLibrarySection:
                                         platform_item.games.append(processed_game)
                                         # Sort games alphabetically
                                         if self.sort_downloaded_first:
-                                            platform_item.games.sort(key=lambda g: (not g.get('is_downloaded', False), g.get('name', '').lower()))
+                                            platform_item.games.sort(key=lambda g: (not g.get('is_downloaded', False), title_sort_key(g)))
                                         else:
-                                            platform_item.games.sort(key=lambda g: g.get('name', '').lower())
+                                            platform_item.games.sort(key=title_sort_key)
                                         platform_item.rebuild_children()
                                         platform_item.notify('status-text')
                                         platform_item.notify('size-text')
@@ -1063,10 +1064,10 @@ class EnhancedLibrarySection:
                     if local_path.exists():
                         try:
                             local_path.unlink()
-                            self.parent.log_message(f"  🗑️ Deleted {game.get('name')}")
+                            self.parent.log_message(f"  🗑️ Deleted {get_game_title(game)}")
                             deleted_count += 1
                         except Exception as e:
-                            self.parent.log_message(f"  ❌ Failed to delete {game.get('name')}: {e}")
+                            self.parent.log_message(f"  ❌ Failed to delete {get_game_title(game)}: {e}")
         
         if deleted_count > 0:
             self.parent.log_message(f"Auto-deleted {deleted_count} games removed from '{collection_name}'")
@@ -1543,9 +1544,9 @@ class EnhancedLibrarySection:
 
                     # Sort the filtered games
                     if self.sort_downloaded_first:
-                        filtered_games.sort(key=lambda g: (not g.get('is_downloaded', False), g.get('name', '').lower()))
+                        filtered_games.sort(key=lambda g: (not g.get('is_downloaded', False), title_sort_key(g)))
                     else:
-                        filtered_games.sort(key=lambda g: g.get('name', '').lower())
+                        filtered_games.sort(key=title_sort_key)
 
                     # Replace all items in the child store
                     platform_item.child_store.remove_all()
@@ -1661,7 +1662,7 @@ class EnhancedLibrarySection:
                                 # Version check: old cache is a plain list; new cache
                                 # is {"v": 2, "games": [...]} with folder ROMs excluded.
                                 # Reject old format so stale entries are never shown.
-                                if not isinstance(cache_data, dict) or cache_data.get('v') != 4:
+                                if not isinstance(cache_data, dict) or cache_data.get('v') != 5:
                                     print("🔄 Stale games cache format, rebuilding...")
                                     raise ValueError("stale cache version")
 
@@ -1801,6 +1802,7 @@ class EnhancedLibrarySection:
 
                         # Store romm_data for total size calculation (used by size_text property)
                         romm_data = {
+                            'name': rom.get('name'),
                             'fs_size_bytes': rom.get('fs_size_bytes', 0) or local_size
                         }
 
@@ -1825,10 +1827,11 @@ class EnhancedLibrarySection:
                         all_collection_games.append(game)
                 
                 # Save processed games cache (versioned format — v3 excludes folder ROMs,
-                # has _parent_rom on child variants, and was built from ungrouped ROM data)
+                # has _parent_rom on child variants, and was built from ungrouped ROM data;
+                # v5 adds the RomM title)
                 try:
                     with open(games_cache_file, 'w') as f:
-                        json.dump({'v': 4, 'games': all_collection_games}, f)
+                        json.dump({'v': 5, 'games': all_collection_games}, f)
                     # Save collection metadata for cache validation
                     collection_ids = [str(c.get('id')) for c in custom_collections]
                     with open(collections_meta_file, 'w') as f:
@@ -2015,7 +2018,7 @@ class EnhancedLibrarySection:
                 game_url = f"{base_url}/rom/{rom_id}"
                 try:
                     webbrowser.open(game_url)
-                    self.parent.log_message(f"🌐 Opened {self.selected_game.get('name')} in browser.")
+                    self.parent.log_message(f"🌐 Opened {get_game_title(self.selected_game)} in browser.")
                 except Exception as e:
                     self.parent.log_message(f"❌ Could not open web page: {e}")
         else:
@@ -2069,7 +2072,7 @@ class EnhancedLibrarySection:
             rom_id = game.get('rom_id')
         if not rom_id or not (self.parent.romm_client and self.parent.romm_client.authenticated):
             return
-        name = (game or {}).get('name', 'Game')
+        name = get_game_title(game, 'Game')
         from ui.history_dialog import HistoryDialog
         dialog = HistoryDialog(self.parent, self)
         dialog.show_state_history(game, name)
@@ -2085,7 +2088,7 @@ class EnhancedLibrarySection:
             rom_id = game.get('rom_id')
         if not rom_id or not (self.parent.romm_client and self.parent.romm_client.authenticated):
             return
-        name = (game or {}).get('name', 'Game')
+        name = get_game_title(game, 'Game')
         from ui.history_dialog import HistoryDialog
         dialog = HistoryDialog(self.parent, self)
         dialog.show_save_file_history(game, name)
@@ -4310,15 +4313,15 @@ class EnhancedLibrarySection:
             self.selection_label.set_text(f"{disc_count} disc{'s' if disc_count != 1 else ''} checked")
         elif self.selected_disc and self.selected_game:
             # Show disc name when a disc is selected
-            game_name = self.selected_game.get('name', 'Unknown')
-            disc_name = self.selected_disc.get('name', 'Unknown Disc')
+            game_name = get_game_title(self.selected_game)
+            disc_name = get_game_title(self.selected_disc, 'Unknown Disc')
             self.selection_label.set_text(f"{game_name} - {disc_name}")
         elif self.selected_game and selected_count == 0:
-            game_name = self.selected_game.get('name', 'Unknown')
+            game_name = get_game_title(self.selected_game)
             self.selection_label.set_text(f"{game_name}")
         elif selected_count > 0:
             if self.selected_game:
-                game_name = self.selected_game.get('name', 'Unknown')
+                game_name = get_game_title(self.selected_game)
                 self.selection_label.set_text(f"Row: {game_name} | {selected_count} checked")
             else:
                 self.selection_label.set_text(f"{selected_count} games checked")
@@ -4451,7 +4454,7 @@ class EnhancedLibrarySection:
 
             # Individual disc downloads are disabled due to RomM API limitations
             # RomM always downloads all discs when requesting any disc from a multi-disc game
-            game_name = selected_discs[0]['game'].get('name', 'this game')
+            game_name = get_game_title(selected_discs[0]['game'], 'this game')
             self.parent.log_message(
                 f"⚠️ Cannot download individual discs. Please select and download '{game_name}' "
                 f"to get all discs at once. (RomM API limitation)"
@@ -4710,7 +4713,7 @@ class EnhancedLibrarySection:
             for game, other_coll in games_protected:
                 if other_coll not in protected_by_collection:
                     protected_by_collection[other_coll] = []
-                protected_by_collection[other_coll].append(game.get('name', 'Unknown'))
+                protected_by_collection[other_coll].append(get_game_title(game))
 
             protected_details = "\n".join(
                 f"  • {coll}: {len(games)} game(s)"
