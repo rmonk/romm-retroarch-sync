@@ -19,6 +19,7 @@ from ui.compat import Adw, HAS_ADW, detect_desktop_environment, get_de_custom_cs
 from ui.models import GameItem, DiscItem, PlatformItem, LibraryTreeModel
 from ui.library import EnhancedLibrarySection
 from ui.titles import get_game_title, has_romm_title
+from ui.version import BASE_VERSION, get_full_version
 from romm_sync_engine.sync_core import (
     RomMClient, GameDataCache, AutoSyncManager,
     SettingsManager, RetroArchInterface, SteamShortcutManager,
@@ -1160,7 +1161,7 @@ class SyncWindow(Gtk.ApplicationWindow):
             transient_for=self,
             application_name="RomM - RetroArch Sync",
             application_icon="com.romm.retroarch.sync",
-            version="1.7.2",
+            version=get_full_version(),
             developer_name='Hector Eduardo "Covin" Silveri',
             copyright="© 2025-2026 Hector Eduardo Silveri",
             license_type=Gtk.License.GPL_3_0
@@ -2223,7 +2224,7 @@ class SyncWindow(Gtk.ApplicationWindow):
             device_name = self.settings.get('Device', 'device_name', socket.gethostname())
             platform = self.settings.get('Device', 'device_platform', 'Linux')
             client = self.settings.get('Device', 'client', 'RomM-RetroArch-Sync')
-            client_version = self.settings.get('Device', 'client_version', '1.7.2')
+            client_version = self.settings.get('Device', 'client_version', BASE_VERSION)
 
             device_id = self.romm_client.register_device(
                 device_name=device_name,

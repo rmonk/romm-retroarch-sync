@@ -381,12 +381,13 @@ class MockAdw:
         DESTRUCTIVE = 2
 
     class AboutWindow(Gtk.AboutDialog):
-        def __init__(self, **kwargs):
-            super().__init__(**kwargs)
-
-        def set_website(self, url):
-            if hasattr(self, 'set_website_url'):
-                self.set_website_url(url)
+        def __init__(self, application_name=None, application_icon=None,
+                     developer_name=None, **kwargs):
+            # Gtk.AboutDialog has different names for these Adw properties
+            super().__init__(program_name=application_name,
+                             logo_icon_name=application_icon,
+                             authors=[developer_name] if developer_name else [],
+                             **kwargs)
 
         def set_issue_url(self, url):
             pass

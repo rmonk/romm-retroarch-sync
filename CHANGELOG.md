@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- The About window shows the full version with build date and number (e.g. `1.7.2-2026-12-11-32`), so builds of the same version can be told apart.
+
 ## [1.7.2] - 2026-12-08
 
 ### Updated
