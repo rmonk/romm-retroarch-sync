@@ -132,7 +132,13 @@ echo "✅ All Python modules bundled"
 
 # Create version files for better version detection
 echo "📝 Creating comprehensive version metadata..."
-echo "$VERSION" > "$APPDIR/usr/bin/VERSION"
+# Shown in the app's About window. CI versions already carry the build date;
+# give local builds one too so they can be told apart.
+ABOUT_VERSION="$VERSION"
+if [[ ! "$ABOUT_VERSION" =~ [0-9]{4}-[0-9]{2}-[0-9]{2} ]]; then
+    ABOUT_VERSION="${VERSION}-$(date -u +%Y-%m-%d)-local"
+fi
+echo "$ABOUT_VERSION" > "$APPDIR/usr/bin/VERSION"
 echo "$VERSION" > "$APPDIR/VERSION"
 echo "$VERSION" > "$APPDIR/.version"
 
